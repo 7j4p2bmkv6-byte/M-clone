@@ -1,0 +1,73 @@
+name: Build M-1010 v1.0
+
+on:
+  push:
+    branches: [ '**' ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Arrange M-1010 source files
+        shell: bash
+        run: |
+          set -e
+          echo "=== M-1010 workflow v1 ==="
+          # project uploaded inside a subfolder? copy it to the top level
+          if [ ! -f CMakeLists.txt ]; then
+            first=$(find . -name CMakeLists.txt -not -path './.git/*' | head -1)
+            if [ -n "$first" ]; then cp -r "$(dirname "$first")"/. . ; fi
+          fi
+          mkdir -p Source/m1 installer library
+          # collect files wherever they were uploaded (folders sometimes get lost in the web upload)
+          find . -type f -name 'M1*.h' -not -path './Source/m1/*' -not -path './.git/*' -not -path './build/*' -exec cp {} Source/m1/ \;
+          find . -type f \( -name 'Plugin*.cpp' -o -name 'Plugin*.h' \) -not -path './Source/*' -not -path './.git/*' -not -path './build/*' -exec cp {} Source/ \;
+          find . -type f -name '*.iss' -not -path './installer/*' -not -path './.git/*' -exec cp {} installer/ \;
+          find . -type f -iname '*.syx' -not -path './library/*' -not -path './.git/*' -not -path './build/*' -exec cp {} library/ \;
+          for f in icon.ico icon.png; do
+            if [ ! -f "$f" ]; then g=$(find . -name "$f" -not -path './.git/*' | head -1); if [ -n "$g" ]; then cp "$g" .; fi; fi
+          done
+          missing=0
+          for f in CMakeLists.txt icon.ico icon.png Source/PluginProcessor.cpp Source/PluginProcessor.h Source/PluginEditor.cpp Source/PluginEditor.h \
+                   Source/m1/M1Types.h Source/m1/M1Waves.h Source/m1/M1Effects.h Source/m1/M1Engine.h Source/m1/M1SysEx.h Source/m1/M1Factory.h installer/M1010.iss; do
+            if [ ! -f "$f" ]; then echo "ERROR: missing $f - please upload it"; missing=1; fi
+          done
+          echo "Library files:"; ls library || true
+          if [ $missing -ne 0 ]; then exit 1; fi
+          echo "All files found."
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build VST3 and Standalone
+        run: cmake --build build --config Release --parallel
+
+      - name: Build installer with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $ver = "1.0.0"
+          if ("${{ github.ref }}" -like "refs/tags/v*") { $ver = "${{ github.ref_name }}".TrimStart("v") }
+          & $iscc "/DMyAppVersion=$ver" installer\M1010.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: M-1010-Windows
+          path: installer/Output/*.exe
+
+      - name: Publish release (only when a v* tag is pushed)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: installer/Output/*.exe
